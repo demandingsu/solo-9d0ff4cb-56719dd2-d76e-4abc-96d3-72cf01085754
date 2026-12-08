@@ -38,6 +38,8 @@
       <p class="panel-desc">
         每段单独录制。点 <strong>停止并试听</strong> 可先回放再决定保留；
         点 <strong>停止并弃用</strong> 则当场丢弃，可立即录下一段。
+        访谈中途可先在下方<strong>选好备用麦</strong>，需要时按「换麦」：
+        新麦真正送来音频后才交接，等待期间原麦照常录制，两路按先后接成同一段 WAV。
         所有音频只保存在这台电脑的浏览器里，不上传服务器。
       </p>
 
@@ -50,6 +52,33 @@
         </div>
         <div class="meter" aria-hidden="true">
           <div id="meterFill" class="meter-fill"></div>
+        </div>
+
+        <div class="mic-switch" id="micSwitchBox">
+          <div class="mic-current" id="micCurrentRow">
+            <span class="mic-dot" id="currentMicDot" aria-hidden="true"></span>
+            <span class="mic-current-label">当前收音的麦克风：<strong id="currentMicLabel">待机（开始录制后显示）</strong></span>
+            <span class="mic-role-tag" id="currentMicRole"></span>
+          </div>
+          <div class="mic-switch-row">
+            <label class="mic-field-label" for="micSelect">备用麦</label>
+            <select id="micSelect" class="mic-select" aria-label="选择备用麦克风" data-testid="mic-select">
+              <option value="">先选择备用麦克风…</option>
+            </select>
+            <button id="btnRefreshMics" class="btn btn-ghost btn-small" type="button" title="重新枚举本机音频输入设备">
+              <span aria-hidden="true">↻</span> 刷新设备
+            </button>
+            <button id="btnSwitchMic" class="btn btn-switch btn-small" type="button" data-testid="switch-mic-btn">
+              <svg class="btn-icon-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M16 3l4 4-4 4"></path>
+                <path d="M20 7H4"></path>
+                <path d="M8 21l-4-4 4-4"></path>
+                <path d="M4 17h16"></path>
+              </svg>
+              <span id="btnSwitchMicLabel">换麦到备用麦</span>
+            </button>
+          </div>
+          <div id="switchStatus" class="switch-status" role="status" aria-live="polite" data-testid="switch-status" hidden></div>
         </div>
 
         <div class="rec-actions">
@@ -73,8 +102,10 @@
 
       <div class="workflow-hint">
         <ol>
-          <li>开始录制一段访谈内容；</li>
-          <li>结束时选择「停止并试听」→ 在右侧卡片试听后「保留本段」，或「弃用本段」；</li>
+          <li>开始录制一段访谈内容；页面会标明当前收音的麦克风；</li>
+          <li>访谈中备用麦就位时，先在「备用麦」下拉选好设备，需要时按「🔀 换麦到备用麦」；</li>
+          <li>换麦时原麦继续录，新麦送来音频后才自动交接；新麦打不开会提示原因，原麦不受影响；等待中也能随时停止试听或弃段；</li>
+          <li>结束时选择「停止并试听」→ 在右侧卡片试听后「保留本段」，或「弃用本段」；换麦的两路按先后接成同一段 WAV，不补静音；</li>
           <li>中途闲谈、受访者要求略去的内容，用「停止并弃用」直接剔除；</li>
           <li>已保存的段落自动按顺序拼成整场 WAV，可连续回听与下载。</li>
         </ol>

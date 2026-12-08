@@ -28,6 +28,11 @@ class ServerTests(unittest.TestCase):
             "下载整场 WAV",
             "segmentList",
             "capBadge",
+            "micSelect",
+            "btnSwitchMic",
+            "switchStatus",
+            "currentMicLabel",
+            "换麦到备用麦",
         ]:
             self.assertIn(marker, html, f"页面缺少关键元素：{marker}")
 
@@ -47,6 +52,15 @@ class ServerTests(unittest.TestCase):
             resp = self.client.get(path)
             self.assertEqual(resp.status_code, 200, path)
             self.assertGreater(len(resp.data), 100, path)
+
+    def test_recorder_module_exports_switch_session(self):
+        # 换麦编排器必须随静态资源分发且包含关键状态机符号
+        resp = self.client.get("/static/js/recorder.js")
+        self.assertEqual(resp.status_code, 200)
+        text = resp.get_data(as_text=True)
+        for marker in ["class SegmentSession", "requestSwitch", "SWITCH_PHASE",
+                       "captureToMono", "setSwitchGateMinChunks"]:
+            self.assertIn(marker, text, f"recorder.js 缺少换麦实现：{marker}")
 
     def test_security_headers_and_no_cache_html(self):
         resp = self.client.get("/")

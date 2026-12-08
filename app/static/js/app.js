@@ -1,6 +1,6 @@
-// 录音台前端控制器：状态机、页面渲染、IndexedDB 恢复与整场 WAV 合并。
+// 录音台前端控制器：状态机、页面渲染、IndexedDB 恢复、整场 WAV 合并与段内换麦。
 
-import { SegmentCapture } from './recorder.js';
+import { SegmentSession, setSwitchGateMinChunks } from './recorder.js';
 import {
   putSegment,
   getAllSegments,
@@ -32,10 +32,15 @@ class RecorderApp {
     this.segments = [];
     /** 单调递增的录制尝试序号（弃用也占号，保证顺序可追溯） */
     this.attemptSeq = 0;
-    /** @type {{rec: object, capture: SegmentCapture}|null} */
+    /** @type {{rec: object, session: SegmentSession}|null} */
     this.live = null;
-    /** seq -> SegmentCapture，保留用于调试/晚到数据断言 */
+    /** seq -> SegmentSession，保留用于调试/晚到数据断言 */
     this.captures = new Map();
+
+    /** 本机枚举到的音频输入设备（换麦下拉数据源） */
+    this.micDevices = [];
+    /** 访员在下拉中选定的备用麦 deviceId（'' = 未选择） */
+    this.backupDeviceId = '';
 
     this.uiBusy = false;
     this.busyText = '正在处理…';
@@ -61,6 +66,14 @@ class RecorderApp {
       recBusy: $('recBusy'),
       recBusyText: $('recBusyText'),
       recError: $('recError'),
+      micSelect: $('micSelect'),
+      btnRefreshMics: $('btnRefreshMics'),
+      btnSwitchMic: $('btnSwitchMic'),
+      btnSwitchMicLabel: $('btnSwitchMicLabel'),
+      switchStatus: $('switchStatus'),
+      currentMicDot: $('currentMicDot'),
+      currentMicLabel: $('currentMicLabel'),
+      currentMicRole: $('currentMicRole'),
       restoreBanner: $('restoreBanner'),
       storageWarning: $('storageWarning'),
       sessionStats: $('sessionStats'),
@@ -83,7 +96,7 @@ class RecorderApp {
 
     // 暴露最小调试/自测句柄（默认不影响任何真实流程）
     window.ORAL = {
-      version: '1.0.0',
+      version: '1.1.0',
       state: () => this.debugState(),
       armSaveFault: () => storageFault.arm(true),
       disarmSaveFault: () => storageFault.arm(false),
@@ -92,6 +105,14 @@ class RecorderApp {
         if (!cap) return null;
         cap.injectLateEvent(1);
         return cap.snapshotStats();
+      },
+      // 换麦自测接缝：把交接音频门控阈值调大，可确定性停在“等待新麦音频”相位
+      setSwitchGateChunks: (n) => setSwitchGateMinChunks(n),
+      // 向指定段的备用麦投递伪造晚到块（停录后才到的新麦数据必须被丢弃）
+      fireBackupLate: (seq) => {
+        const session = this.captures.get(Number(seq));
+        if (!session) return null;
+        return session.injectBackupLateEvent(1);
       },
       // 自测用：返回当前已保存各段的 WAV 时长/大小，用于核对“合并时长=各段之和”
       segmentWavInfo: async () => {
@@ -131,16 +152,61 @@ class RecorderApp {
     if (perm === 'denied') {
       problems.push('麦克风权限已被拒绝。请点击地址栏左侧的锁形/调音图标，把麦克风改为“允许”，然后刷新本页。');
     }
-    try {
-      if (navigator.mediaDevices?.enumerateDevices) {
-        const devices = await navigator.mediaDevices.enumerateDevices();
-        audioInputCount = devices.filter((d) => d.kind === 'audioinput').length;
-      }
-    } catch { /* 枚举失败不阻断 */ }
+    await this.refreshMicDevices();
+    audioInputCount = this.micDevices.length;
 
     this.capability = { ok: problems.length === 0, perm, problems, audioInputCount };
     this.renderCapability();
     this.renderControls();
+  }
+
+  /** 枚举音频输入设备并重建备用麦下拉（保留当前选择）。 */
+  async refreshMicDevices() {
+    try {
+      if (!navigator.mediaDevices?.enumerateDevices) {
+        this.micDevices = [];
+      } else {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        this.micDevices = devices.filter((d) => d.kind === 'audioinput');
+      }
+    } catch {
+      this.micDevices = [];
+    }
+    this.renderMicSelect();
+  }
+
+  renderMicSelect() {
+    const select = this.els.micSelect;
+    if (!select) return;
+    const previous = this.backupDeviceId || select.value || '';
+    select.replaceChildren();
+
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = this.micDevices.length
+      ? '选择备用麦克风…'
+      : '未检测到其他麦克风（可点“刷新设备”）';
+    select.appendChild(placeholder);
+
+    const currentId = this.live?.session?.primary?.resolvedDeviceId || null;
+    this.micDevices.forEach((device, index) => {
+      const option = document.createElement('option');
+      option.value = device.deviceId || `mic-${index}`;
+      const name = device.label && device.label.trim()
+        ? device.label.trim()
+        : `麦克风 ${index + 1}（授权后显示名称）`;
+      option.textContent = currentId && device.deviceId === currentId ? `${name}（当前原麦）` : name;
+      select.appendChild(option);
+    });
+
+    // 尽量恢复之前选中的备用麦；设备已消失则回到占位项
+    if (previous && [...select.options].some((o) => o.value === previous)) {
+      select.value = previous;
+      this.backupDeviceId = previous;
+    } else {
+      select.value = '';
+      this.backupDeviceId = '';
+    }
   }
 
   renderCapability() {
@@ -176,6 +242,15 @@ class RecorderApp {
     this.els.btnStopKeep.addEventListener('click', () => this.onStopToReview());
     this.els.btnStopDiscard.addEventListener('click', () => this.onStopAndDiscard());
     this.els.btnClearDiscarded.addEventListener('click', () => this.clearDiscarded());
+    this.els.micSelect.addEventListener('change', () => {
+      this.backupDeviceId = this.els.micSelect.value;
+      this.renderMicPanel();
+    });
+    this.els.btnRefreshMics.addEventListener('click', async () => {
+      await this.refreshMicDevices();
+      this.toast(`已刷新：检测到 ${this.micDevices.length} 个音频输入设备`);
+    });
+    this.els.btnSwitchMic.addEventListener('click', () => this.onSwitchMic());
 
     this.els.btnDownload.addEventListener('click', () => {
       if (this.mergedBlob) {
@@ -244,22 +319,29 @@ class RecorderApp {
       error: null,
       restored: false,
       captureStats: null,
+      switched: false,
+      micChain: null,
     };
-    const capture = new SegmentCapture();
-    capture.onLevel = (rms) => {
-      if (this.live && this.live.capture === capture) this.updateMeter(rms);
+    const session = new SegmentSession();
+    session.onLevel = (rms) => {
+      if (this.live && this.live.session === session) this.updateMeter(rms);
     };
+    session.onSwitchChange = () => this.renderMicPanel();
 
+    this.clearSwitchStatus();
     this.segments.push(rec);
-    this.captures.set(seq, capture);
-    this.live = { rec, capture };
+    this.captures.set(seq, session);
+    this.live = { rec, session };
     this.render();
     this.startTimer(rec);
 
     try {
-      await capture.start();
+      await session.start();
       // 启动期间用户可能已经点了停止（等待权限）；stop 流程会接管
-      if (!this.live || this.live.capture !== capture) return;
+      if (!this.live || this.live.session !== session) return;
+      // 授权后枚举才能拿到设备名称；刷新下拉并标明当前收音麦
+      await this.refreshMicDevices();
+      this.renderMicPanel();
       this.renderControls();
     } catch (err) {
       this.stopTimer();
@@ -284,7 +366,167 @@ class RecorderApp {
     if (name === 'NotReadableError' || name === 'TrackStartError') {
       return '麦克风被其他应用占用或无法读取，请关闭其他录音/会议软件后重试。';
     }
+    if (name === 'OverconstrainedError') {
+      return '所选麦克风不满足采集要求（设备可能已拔出或不可用），请重新选择备用麦。';
+    }
     return `无法启动麦克风：${err?.message || String(err)}。可重试。`;
+  }
+
+  // ---------------------------------------------------------------- 段内换麦
+
+  clearSwitchStatus() {
+    const el = this.els.switchStatus;
+    if (!el) return;
+    el.hidden = true;
+    el.className = 'switch-status';
+    el.textContent = '';
+  }
+
+  showSwitchStatus(kind, message, withSpinner = false) {
+    const el = this.els.switchStatus;
+    if (!el) return;
+    el.hidden = false;
+    el.className = `switch-status is-${kind}`;
+    el.replaceChildren();
+    if (withSpinner) {
+      const spinner = document.createElement('span');
+      spinner.className = 'switch-spinner';
+      spinner.setAttribute('aria-hidden', 'true');
+      el.appendChild(spinner);
+    }
+    const text = document.createElement('span');
+    text.textContent = message;
+    el.appendChild(text);
+  }
+
+  /** 换麦按钮：校验选择 → 驱动会话状态机；失败只提示，原麦继续录。 */
+  async onSwitchMic() {
+    const live = this.live;
+    if (!live || this.uiBusy) return;
+    const session = live.session;
+    if (session.committed || session.isSwitchBusy()) return;
+
+    const deviceId = this.backupDeviceId || this.els.micSelect.value || '';
+    if (!deviceId) {
+      this.toast('请先在「备用麦」下拉中选择一个麦克风', 'error');
+      this.els.micSelect?.focus();
+      return;
+    }
+    const device = this.micDevices.find((d) => d.deviceId === deviceId);
+    const selectedText = this.els.micSelect.selectedOptions?.[0]?.textContent || '';
+    const label = (device?.label && device.label.trim()) || selectedText || deviceId;
+
+    this.showSwitchStatus('waiting', `正在准备备用麦「${label}」… 原麦继续录制，收到新麦音频后才会交接。`, true);
+    this.renderMicPanel();
+
+    const result = await session.requestSwitch(deviceId, label);
+    this.renderMicPanel();
+
+    if (result?.ok) {
+      const snap = session.switchSnapshot();
+      const backupLabel = snap.backup?.label || label;
+      this.toast(`已交接至备用麦「${backupLabel}」，本段两路已按先后接成同一段 WAV`);
+    } else if (result?.error) {
+      const reason = this.describeMicError(result.error);
+      this.showSwitchStatus(
+        'error',
+        `备用麦「${label}」开不了：${reason} 原麦没有中断、仍在继续录制；可改选其他设备后再按换麦。`,
+      );
+      this.toast('备用麦准备失败，原麦继续录制', 'error');
+    }
+    // cancelled（停录竞速）由停止流程的整体渲染覆盖状态区
+  }
+
+  /** 同步当前收音麦标识、下拉/按钮可用性与换麦状态文案。 */
+  renderMicPanel() {
+    const { micSelect, btnSwitchMic, btnSwitchMicLabel, currentMicDot, currentMicLabel, currentMicRole } = this.els;
+    const live = this.live;
+
+    if (!live) {
+      currentMicLabel.textContent = '待机（开始录制后显示）';
+      currentMicDot.className = 'mic-dot';
+      currentMicRole.textContent = '';
+      currentMicRole.className = 'mic-role-tag';
+      micSelect.disabled = false;
+      btnSwitchMic.disabled = true;
+      btnSwitchMic.classList.remove('is-done');
+      btnSwitchMicLabel.textContent = '换麦到备用麦';
+      // 换麦状态条只描述当前这一段；停段后由试听卡片的链路说明承接
+      this.clearSwitchStatus();
+      return;
+    }
+
+    const snap = live.session.switchSnapshot();
+    const phase = snap.phase;
+    const busy = live.session.isSwitchBusy();
+
+    // 当前收音麦标识：交接前永远是原麦，交接后才是备用麦
+    if (snap.committed && snap.backup) {
+      currentMicLabel.textContent = snap.backup.label || '备用麦克风';
+      currentMicDot.className = 'mic-dot is-backup';
+      currentMicRole.textContent = '当前收音 · 备用麦';
+      currentMicRole.className = 'mic-role-tag role-backup';
+    } else {
+      currentMicLabel.textContent = snap.primary?.label || '系统默认麦克风';
+      currentMicDot.className = 'mic-dot is-primary';
+      if (phase === 'starting') {
+        currentMicRole.textContent = '原麦录制中 · 正在准备备用麦';
+        currentMicRole.className = 'mic-role-tag role-waiting';
+      } else if (phase === 'waiting' || phase === 'committing') {
+        currentMicRole.textContent = '原麦录制中 · 等待新麦音频';
+        currentMicRole.className = 'mic-role-tag role-waiting';
+      } else if (phase === 'failed') {
+        currentMicRole.textContent = '原麦录制中 · 备用麦失败';
+        currentMicRole.className = 'mic-role-tag role-primary';
+      } else {
+        currentMicRole.textContent = '当前收音 · 原麦';
+        currentMicRole.className = 'mic-role-tag role-primary';
+      }
+    }
+
+    // 控件可用性
+    micSelect.disabled = snap.committed || busy;
+    btnSwitchMic.disabled = this.uiBusy || snap.committed || busy || !this.backupDeviceId;
+    btnSwitchMic.classList.toggle('is-done', snap.committed);
+    if (snap.committed) {
+      btnSwitchMicLabel.textContent = '已切换到备用麦';
+    } else if (phase === 'starting') {
+      btnSwitchMicLabel.textContent = '正在打开备用麦…';
+    } else if (phase === 'waiting') {
+      btnSwitchMicLabel.textContent = '等待新麦音频…';
+    } else if (phase === 'committing') {
+      btnSwitchMicLabel.textContent = '正在交接…';
+    } else {
+      btnSwitchMicLabel.textContent = '换麦到备用麦';
+    }
+
+    // 状态文案（相位驱动；失败原因保留到下一次操作）
+    const status = this.els.switchStatus;
+    if (phase === 'starting') {
+      const target = snap.backup?.label || this.backupDeviceId || '备用麦';
+      this.showSwitchStatus('waiting', `正在打开备用麦「${target}」… 原麦照常录制，可随时停止试听或弃段。`, true);
+    } else if (phase === 'waiting') {
+      const target = snap.backup?.label || '备用麦';
+      this.showSwitchStatus('waiting', `备用麦「${target}」已打开，正在等待它送来音频；收到音频后才交接，等待期间原麦持续录音。`, true);
+    } else if (phase === 'committing') {
+      this.showSwitchStatus('info', '备用麦已送来音频，正在交接：停止原麦、切换到新麦…', true);
+    } else if (phase === 'done') {
+      this.showSwitchStatus(
+        'ok',
+        `已交接至备用麦「${snap.backup?.label || '备用麦'}」。交接前只收原麦、交接后只收新麦，两路已按先后接成同一段 WAV（不补静音），可照常试听与保留。`,
+      );
+    } else if (phase === 'failed' && snap.error) {
+      this.showSwitchStatus(
+        'error',
+        `备用麦准备失败：${this.describeMicError(snap.error)} 原麦继续录制，可改选设备后重试换麦。`,
+      );
+    } else if (phase === 'cancelled') {
+      this.clearSwitchStatus();
+    } else if (!status.dataset.keep) {
+      // idle：不主动显示状态条（失败后重新渲染时 phase 已变回 idle 不会发生，
+      // 因为 failed 是持久相位；这里仅在无内容时隐藏）
+      if (status.textContent === '' ) status.hidden = true;
+    }
   }
 
   async onStopToReview() {
@@ -294,18 +536,22 @@ class RecorderApp {
     this.stopTimer();
     this.resetMeter();
 
-    const { rec, capture } = live;
+    const { rec, session } = live;
     try {
-      await capture.stop();
-      const wav = capture.encodeWav();
-      rec.endedAt = capture.endedAt;
+      await session.stop();
+      const wav = session.encodeWav();
+      rec.endedAt = session.endedAt;
       rec.durationMs = rec.endedAt - rec.startedAt;
       rec.wav = wav;
       rec.size = wav.size;
       rec.wavUrl = URL.createObjectURL(wav);
       rec.status = 'review';
-      rec.captureStats = capture.snapshotStats();
-      capture.releaseBuffers();
+      rec.captureStats = session.snapshotStats();
+      rec.switched = Boolean(rec.captureStats.switched);
+      rec.micChain = rec.captureStats.sources
+        ? rec.captureStats.sources.filter((s) => s.included)
+        : null;
+      session.releaseBuffers();
       this.live = null;
       this.setBusy(false);
       this.els.timer.textContent = '00:00.0';
@@ -313,14 +559,18 @@ class RecorderApp {
       const card = this.els.segmentList.querySelector(`[data-id="${cssEscape(rec.id)}"]`);
       card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       card?.classList.add('card-flash');
-      this.toast(`第 ${rec.seq} 段收音完成，请试听后保留或弃用`);
+      if (rec.switched) {
+        this.toast(`第 ${rec.seq} 段收音完成（含换麦交接，两路已接成一段），请试听后保留或弃用`);
+      } else {
+        this.toast(`第 ${rec.seq} 段收音完成，请试听后保留或弃用`);
+      }
     } catch (err) {
       // 编码等异常：回到可重试状态，保留现场
       this.live = null;
       this.setBusy(false);
       rec.status = 'failed';
       rec.error = `生成 WAV 失败：${err?.message || String(err)}`;
-      rec.captureStats = capture.snapshotStats();
+      rec.captureStats = session.snapshotStats();
       this.render();
     }
   }
@@ -332,18 +582,19 @@ class RecorderApp {
     this.stopTimer();
     this.resetMeter();
 
-    const { rec, capture } = live;
-    await capture.stop();
-    rec.endedAt = capture.endedAt;
+    const { rec, session } = live;
+    await session.stop();
+    rec.endedAt = session.endedAt;
     rec.durationMs = rec.endedAt - rec.startedAt;
     rec.status = 'discarded';
-    rec.captureStats = capture.snapshotStats();
-    capture.releaseBuffers();
+    rec.captureStats = session.snapshotStats();
+    rec.switched = Boolean(rec.captureStats.switched);
+    session.releaseBuffers();
     this.live = null;
     this.setBusy(false);
     this.els.timer.textContent = '00:00.0';
     this.render();
-    this.toast(`已弃用第 ${rec.seq} 段（含可能晚到的数据已隔离），可以继续录制下一段`);
+    this.toast(`已弃用第 ${rec.seq} 段（含可能晚到的数据与未完成的换麦已隔离释放），可以继续录制下一段`);
   }
 
   // ---------------------------------------------------------------- 确认 / 保存
@@ -599,6 +850,8 @@ class RecorderApp {
       recStage.dataset.state = busy ? 'processing' : 'idle';
       recState.textContent = busy ? this.busyText : '待机';
     }
+
+    this.renderMicPanel();
   }
 
   renderList() {
@@ -648,6 +901,9 @@ class RecorderApp {
     meta.className = 'seg-meta';
     meta.textContent = this.cardMeta(rec);
     card.appendChild(meta);
+
+    const micLine = this.renderMicChain(rec);
+    if (micLine) card.appendChild(micLine);
 
     if (rec.wavUrl && (rec.status === 'review' || rec.status === 'saved' || rec.status === 'failed')) {
       const audio = document.createElement('audio');
@@ -718,6 +974,59 @@ class RecorderApp {
       parts.push(`晚到丢弃块 ${rec.captureStats.lateChunksAfterStop}`);
     }
     return parts.join(' · ') || '—';
+  }
+
+  /** 换麦段落卡片上的收音链路说明（原麦 → 备用麦，同段拼接无静音）。 */
+  renderMicChain(rec) {
+    const chain = rec.micChain
+      || (Array.isArray(rec.captureStats?.sources)
+        ? rec.captureStats.sources.filter((s) => s.included)
+        : null);
+    if (!rec.switched || !chain || chain.length < 2) return null;
+    const describe = (s) => {
+      const role = s.role === 'backup' ? '备用麦' : '原麦';
+      const name = s.label || s.deviceId || '默认麦克风';
+      const dur = s.capturedMs ? `（约 ${(s.capturedMs / 1000).toFixed(2)}s）` : '';
+      return `${role}「${name}」${dur}`;
+    };
+    const line = document.createElement('div');
+    line.className = 'seg-mic-line';
+    line.dataset.testid = 'seg-mic-chain';
+    line.appendChild(this.micIconSvg());
+    const text = document.createElement('span');
+    text.textContent = `段内换麦链路：${chain.map(describe).join(' → ')}；两路 PCM 按交接先后直接接成同一段 WAV，未补静音。`;
+    line.appendChild(text);
+    return line;
+  }
+
+  /** 卡片链路行用的小麦克风 SVG 图标（与页头品牌图标同风格，避免 emoji 字体差异）。 */
+  micIconSvg() {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('width', '15');
+    svg.setAttribute('height', '15');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const rect = document.createElementNS(NS, 'rect');
+    rect.setAttribute('x', '9');
+    rect.setAttribute('y', '2');
+    rect.setAttribute('width', '6');
+    rect.setAttribute('height', '12');
+    rect.setAttribute('rx', '3');
+    const arc = document.createElementNS(NS, 'path');
+    arc.setAttribute('d', 'M5 10a7 7 0 0 0 14 0');
+    const stem = document.createElementNS(NS, 'line');
+    stem.setAttribute('x1', '12');
+    stem.setAttribute('y1', '17');
+    stem.setAttribute('x2', '12');
+    stem.setAttribute('y2', '22');
+    svg.append(rect, arc, stem);
+    return svg;
   }
 
   actionButton(action, rec, label, cls) {
@@ -797,6 +1106,11 @@ class RecorderApp {
       capability: { ...this.capability, problems: [...this.capability.problems] },
       attemptSeq: this.attemptSeq,
       liveSeq: this.live?.rec?.seq ?? null,
+      liveSwitch: this.live?.session?.switchSnapshot() ?? null,
+      mic: {
+        devices: this.micDevices.map((d) => ({ deviceId: d.deviceId, label: d.label || '' })),
+        backupDeviceId: this.backupDeviceId || this.els.micSelect?.value || '',
+      },
       uiBusy: this.uiBusy,
       storageFault: storageFault.isArmed(),
       segments: this.segments.map((s) => ({
@@ -806,6 +1120,8 @@ class RecorderApp {
         durationMs: s.durationMs,
         size: s.size ?? (s.wav ? s.wav.size : null),
         restored: Boolean(s.restored),
+        switched: Boolean(s.switched),
+        micChain: s.micChain || null,
         error: s.error ?? null,
         captureStats: s.captureStats ?? null,
       })),

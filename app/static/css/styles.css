@@ -243,6 +243,155 @@ body {
   gap: 12px;
 }
 
+/* ---------- 段内换麦 ---------- */
+.mic-switch {
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin: 0 0 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mic-current {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13.5px;
+  color: var(--ink-soft);
+  flex-wrap: wrap;
+}
+.mic-current-label strong { color: var(--ink); font-weight: 700; }
+.mic-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--ink-faint);
+  flex: none;
+  box-shadow: 0 0 0 4px rgba(138, 148, 166, 0.16);
+}
+.mic-dot.is-primary {
+  background: var(--stop);
+  box-shadow: 0 0 0 4px rgba(179, 38, 30, 0.16);
+  animation: recblink 1s steps(2, start) infinite;
+}
+.mic-dot.is-backup {
+  background: #0e7490;
+  box-shadow: 0 0 0 4px rgba(14, 116, 144, 0.18);
+}
+.mic-role-tag {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #eceff4;
+  color: var(--ink-faint);
+}
+.mic-role-tag.role-primary { background: var(--danger-soft); color: var(--stop); }
+.mic-role-tag.role-waiting { background: var(--warn-soft); color: var(--warn); }
+.mic-role-tag.role-backup { background: #e0f2f7; color: #0e7490; }
+
+.mic-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.mic-field-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  flex: none;
+}
+.mic-select {
+  flex: 1 1 220px;
+  min-width: 180px;
+  font: inherit;
+  font-size: 14px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fbfcfe;
+  color: var(--ink);
+  cursor: pointer;
+}
+.mic-select:focus-visible { outline: 3px solid rgba(36, 86, 214, 0.3); outline-offset: 1px; }
+.mic-select:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.btn-small { padding: 9px 14px; font-size: 13.5px; border-radius: 9px; }
+.btn-switch {
+  background: #0e7490;
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(14, 116, 144, 0.28);
+  flex: none;
+}
+.btn-switch .btn-icon-svg { flex: none; }
+.btn-switch:hover:not(:disabled) { background: #155e75; }
+.btn-switch:active:not(:disabled) { transform: translateY(1px); }
+.btn-switch.is-done {
+  background: var(--ok);
+  box-shadow: 0 4px 12px rgba(30, 125, 70, 0.25);
+}
+.btn-switch .switch-spinner {
+  width: 13px;
+  height: 13px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+  display: inline-block;
+}
+
+.switch-status {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.switch-status::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.switch-status.is-info { background: var(--primary-soft); color: var(--primary-dark); border-color: #cdd9f7; }
+.switch-status.is-waiting { background: var(--warn-soft); color: var(--warn); border-color: #f0d98c; }
+.switch-status.is-ok { background: var(--ok-soft); color: var(--ok); border-color: #bfe6cd; }
+.switch-status.is-error { background: var(--danger-soft); color: var(--danger); border-color: #f2c4c0; }
+.switch-status .switch-spinner {
+  width: 13px;
+  height: 13px;
+  margin-top: 3px;
+  border: 2px solid rgba(154, 103, 0, 0.25);
+  border-top-color: var(--warn);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+  flex: none;
+}
+
+.seg-mic-line {
+  font-size: 12.5px;
+  color: #0e7490;
+  background: #f0f9fc;
+  border: 1px solid #cfe8f0;
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-weight: 600;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+.seg-mic-line svg { flex: none; margin-top: 2px; }
+
 .btn {
   display: inline-flex;
   align-items: center;

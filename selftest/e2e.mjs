@@ -86,7 +86,8 @@ function collectLibDirs() {
       if (e.isDirectory() && !e.name.startsWith('.')) walk(path.join(dir, e.name), depth + 1);
     }
   };
-  walk('/tmp/pwlibs', 0);
+  // 本机沙箱里解压的 Chromium 依赖库可能在 /tmp/pwlibs 或 /tmp/pwlibs2
+  for (const root of ['/tmp/pwlibs2', '/tmp/pwlibs']) walk(root, 0);
   return [...dirs];
 }
 
